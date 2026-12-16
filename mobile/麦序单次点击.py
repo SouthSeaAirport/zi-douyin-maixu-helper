@@ -29,6 +29,10 @@ class Stop(Exception):
 class Frame:
     image: Image.Image
     context: tuple
+    deadline: float | None = None
+
+    def expired(self):
+        return self.deadline is not None and time.monotonic() >= self.deadline
 
 
 def png_image(data):
@@ -94,6 +98,8 @@ class Windows:
         if (not self.api.GetCursorPos(ctypes.byref(current)) or (current.x, current.y) != (point.x, point.y)
                 or self.front() != frame.context or not under or self.api.GetAncestor(under, 2) != window):
             raise Stop("点击位置或前台窗口已变化。")
+        if frame.expired():
+            return False
         self.api.mouse_event(0x0002, 0, 0, 0, 0)
         self.api.mouse_event(0x0004, 0, 0, 0, 0)
 
@@ -111,7 +117,7 @@ class Android:
     def front(self):
         windows = self.adb("shell", "dumpsys", "window").decode(errors="replace")
         focus = re.search(r"mCurrentFocus\s*=\s*(Window\{[^}\r\n]+\})", windows)
-        if not focus or self.package + "/" not in focus[1]:
+        if not focus or not re.search(r"\s" + re.escape(self.package) + r"/", focus[1]):
             raise Stop("无法确认前台为抖音。请保持手机解锁，并切回直播商品列表。")
         return (focus[1],)
 
@@ -126,6 +132,8 @@ class Android:
             raise Stop("系统逻辑尺寸与截图不一致，需使用全屏竖屏。")
         if self.front() != frame.context:
             raise Stop("手机前台窗口已变化。")
+        if frame.expired():
+            return False
         self.adb("shell", "input", "tap", str(x), str(y))
 
 
@@ -179,6 +187,8 @@ class IPhone:
         sx, sy = frame.image.width / width, frame.image.height / height
         if not math.isclose(sx, sy, rel_tol=0.005):
             raise Stop("截图与应用坐标系不一致。")
+        if frame.expired():
+            return False
         self.mobile("tap", x=round(x / sx), y=round(y / sy))
 
 
@@ -363,6 +373,8 @@ def watch(source, detector, click, seconds, interval, report=print, trigger="res
     while time.monotonic() < deadline:
         frame = source.grab()
         state = detector.classify(frame.image)
+        if time.monotonic() >= deadline:
+            break
         if state == "layout":
             raise Stop("店名或画面尺寸有变化，请重新检查页面。")
         if trigger == "appear":
@@ -384,9 +396,13 @@ def watch(source, detector, click, seconds, interval, report=print, trigger="res
             last = source.grab()
             if last.context != frame.context or detector.classify(last.image) != "ready":
                 raise Stop("临点击复核时画面发生变化。")
+            if time.monotonic() >= deadline:
+                break
             if click:
-                # 仅调用一次。即使设备应答超时，本进程也不会再次发送点击。
-                source.tap(last, *detector.center())
+                # 设备复核前台和坐标可能耗时，实际发送前再检查一次时限。
+                last.deadline = deadline
+                if source.tap(last, *detector.center()) is False:
+                    break
                 report("已发出一次商品入口点击，本轮结束。请自行查看下一页。")
                 return "clicked"
             report("演练匹配成功，本轮结束。")

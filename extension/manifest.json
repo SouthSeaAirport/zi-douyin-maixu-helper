@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "梓 · 捏捏麦序助手",
-  "version": "1.5.3",
-  "description": "守候抖音直播商品。首款开放时点商品入口，结算按钮出现即点一次，随后显示订单回执。",
+  "version": "1.6.0",
+  "description": "守候抖音直播间的补货、新上架和原位换款。可只提醒，也可在有货时点击商品并提交一次，显示订单结果和耗时。",
   "action": {
     "default_title": "梓 · 捏捏麦序助手",
     "default_popup": "popup.html"

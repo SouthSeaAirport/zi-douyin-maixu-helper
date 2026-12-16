@@ -18,7 +18,7 @@ py -3 麦序单次点击.py watch windows --profile desktop.json --click
 
 ## 安卓手机
 
-安装 Android SDK Platform-Tools，手机启用 USB 调试并授权这台电脑。用 `adb devices` 核对连接。如果有多台设备，在两条命令后都加 `--serial 设备号`。[Android 官方 ADB 文档](https://developer.android.com/tools/adb)
+安装 Android SDK Platform-Tools，手机启用 USB 调试并授权这台电脑。用 `adb devices` 核对连接。如果有多台设备，在两条命令后都加 `--serial 设备号`。请保持抖音标准版（包名 `com.ss.android.ugc.aweme`）在前台。[Android 官方 ADB 文档](https://developer.android.com/tools/adb)
 
 ```powershell
 py -3 麦序单次点击.py calibrate android --profile android.json
@@ -34,4 +34,8 @@ python3 麦序单次点击.py calibrate iphone --profile iphone.json --session-u
 python3 麦序单次点击.py watch iphone --profile iphone.json --session-url http://127.0.0.1:4723/session/SESSION_ID --click
 ```
 
-手机模式去掉 `--click` 就是演练。默认观察 180 秒，可加 `--seconds 600`。Ctrl+C 停止。校准文件包含本地选取的小块画面，可自己保存，勿提交到 Git。手机端已验证协议参数及坐标换算，仍待安卓和 iPhone 真机端到端验证。
+手机模式去掉 `--click` 就是演练。默认观察 180 秒，可加 `--seconds 600`。截图或点击前的复核耗时也计入观察时限，超时会停止本轮。Ctrl+C 停止。
+
+图像模式只认校准过的标题、价格和位置。使用 `--trigger appear` 时，需要先连续两次看到这个位置没有目标标题，随后才会识别同一张目标卡重新出现。主播换成另一款商品时，需要重新校准。
+
+校准文件包含本地选取的小块画面，可自己保存，勿提交到 Git。手机端已用离线测试验证图像识别、协议参数及坐标换算，仍待安卓和 iPhone 真机端到端验证。

@@ -14,6 +14,7 @@
     header,.buttons{display:flex;align-items:center;gap:7px}header{justify-content:space-between}strong{font-size:16px}button{font:inherit;cursor:pointer;border:1px solid #9eb5af;border-radius:5px;background:#fff;color:#183331;padding:3px 8px}button:disabled{cursor:default;opacity:.5}button.primary{background:#116758;border-color:#116758;color:white}
     .small{font-size:12px}.product{margin:7px 0;overflow-wrap:anywhere}.status{margin:8px 0 0;padding:7px;background:#edf5f1;border-radius:4px;min-height:25px}label{display:block;margin:6px 0}input[type=text]{width:100%;font:inherit;padding:4px}.buttons{flex-wrap:wrap}details{margin-top:8px}summary{cursor:pointer}section.folded{width:auto}section.folded .body{display:none}button:focus-visible,summary:focus-visible{outline:2px solid #ae5e00}
   `);
+  css.insertRule("section{max-height:calc(100vh - 80px);overflow:auto}",css.cssRules.length);
   css.insertRule(".product{white-space:pre-line;max-height:120px;overflow:auto}",css.cssRules.length);
   css.insertRule("[hidden]{display:none!important}",css.cssRules.length);
   shadow.adoptedStyleSheets=[css];
@@ -51,7 +52,7 @@
   appear.addEventListener("change",()=>{if(appear.checked)twoWaves.checked=false;});
   const nextLabel=build("label",settings),newGoods=build("input",nextLabel);newGoods.type="checkbox";newGoods.id="new-goods";
   nextLabel.append(document.createTextNode(" 同时守本场新上架的捏捏"));
-  const limitLabel=build("label",settings,"新上架商品的标价上限（元）"),limit=build("input",limitLabel);
+  const limitLabel=build("label",settings,"自动发现的新款含邮上限（元）"),limit=build("input",limitLabel);
   limit.type="text";limit.id="new-limit";limit.inputMode="decimal";limit.value="50";limitLabel.hidden=true;
   newGoods.addEventListener("change",draw);
   const clearOthers=button(settings,"只保留第一款","clear-others",()=>{others=[];recordWave("reset");draw();});
@@ -77,7 +78,9 @@
   }
   function say(text){msg.textContent=text;}
   function draw(){
-    product.textContent=selected?[selected,...others].map(t=>t.title+"　¥"+(t.price/100).toFixed(2)).join("\n"):"请先在「全部商品」中点选目标。";
+    const targets=selected?[selected,...others].map(t=>t.title+"　¥"+(t.price/100).toFixed(2)):[];
+    if(newGoods.checked)targets.push("自动守新款 · 含邮上限 ¥"+limit.value.trim());
+    product.textContent=targets.join("\n")||"点选商品，或在「目标和守候方式」里勾选守新款。";
     waveCaption.textContent=others.length||newGoods.checked?" 先看到一款被抢光，再抢下一批":" 先看到同款被抢光，再抢下一波";
     clearOthers.hidden=!others.length;limitLabel.hidden=!newGoods.checked;
     const active=!!stop||pending;
@@ -86,7 +89,8 @@
     stockTest.textContent=direct.checked?"现货测速并提交":"现货测速（点一次商品）";
     for(const el of [pick,twoWaves,appear,newGoods,limit,clearOthers,titleField,priceField,save])el.disabled=active;
     add.disabled=active||!selected;
-    dry.disabled=go.disabled=active||!selected;
+    dry.disabled=go.disabled=active||(!selected&&!newGoods.checked);
+    appear.disabled=active||!selected;
     stockTest.disabled=active||!selected||others.length>0;
     cancel.disabled=!active&&!selecting;
   }
@@ -139,18 +143,29 @@
     }
     say("现在点目标行的标题或图片。此次选择只记录商品，Esc 可取消。");draw();
   }
+  limit.addEventListener("input",draw);
   async function arm(rehearsal,stock=false){
-    if(stop||pending||!selected)return;
+    if(stop||pending||(!selected&&(stock||!newGoods.checked)))return;
     if(stock&&others.length)return;
     stopReview?.();stopReview=null;review.hidden=true;delete review.dataset.result;
     const now=()=>performance.timeOrigin+performance.now();
-    const timing=stock?{command:now()}:null;
-    if(stock){timingOutput.textContent="正在核对现货入口。";timingOutput.dataset.events=JSON.stringify(timing);}
+    const timing={command:now()};
+    timingOutput.textContent=stock?"正在核对现货入口。":"";
+    delete timingOutput.dataset.events;
+    function showTiming(){
+      const origin=stock?timing.command:timing.detected;
+      const parts=[];
+      for(const [key,label] of [["dispatch","入口点击"],["checkoutClick","结算点击"],["receipt","订单回执"]]){
+        if(timing[key])parts.push(label+" "+(timing[key]-origin).toFixed(1)+" 毫秒");
+      }
+      timingOutput.textContent=(stock?"从指令起，":"从检测到可买起，")+parts.join(" · ");
+      timingOutput.dataset.events=JSON.stringify(timing);
+    }
     clearPick();
-    if(api.roomId()!==selected.room){selected=null;others=[];draw();say("直播间已改变，请重新点选目标。");return;}
+    if(api.roomId()!==(selected?.room||initialRoom)){selected=null;others=[];draw();say("直播间已改变，请在新房间刷新后重新开始。");return;}
     const amount=limit.value.trim();
     if(newGoods.checked&&(!/^\d{1,7}(?:\.\d{1,2})?$/.test(amount)||Number(amount)<=0)){
-      say("请填写新上架商品的标价上限，例如 50。");return;
+      say("请填写新款的含邮上限，例如 50。");return;
     }
     if(!navigator.locks){say("浏览器不支持本地互斥锁，请使用新版 Chrome 或 Edge。");return;}
     const id=++runId;pending=true;draw();
@@ -167,22 +182,18 @@
         }
         const multi=!stock&&(others.length>0||newGoods.checked);
         const start=multi?api.startBatch:api.start;
-        const end=start({...selected,targets:[selected,...others],newGoods:newGoods.checked,cap:Math.round(Number(amount)*100),
+        const end=start({...selected,targets:selected?[selected,...others]:[],newGoods:newGoods.checked,cap:Math.round(Number(amount)*100),
           dry:rehearsal,stockTest:stock,appearance:!stock&&appear.checked,twoWaves:!stock&&twoWaves.checked,onWave:recordWave,
-          onDetected:stock?()=>{timing.detected=now();}:undefined,
-          onDispatch:stock?()=>{timing.dispatch=now();timingOutput.dataset.events=JSON.stringify(timing);
-            timingOutput.textContent="指令到入口点击 "+(timing.dispatch-timing.command).toFixed(1)+" 毫秒。";}:undefined},say,entry=>{
+          onDetected:()=>{timing.detected=now();},
+          onDispatch:()=>{timing.dispatch=now();queueMicrotask(()=>{if(id===runId)showTiming();});}},say,entry=>{
           if(!entry||rehearsal||!direct.checked||id!==runId){finish();return;}
           pending=false;
           stop=stopReview=globalThis.MaixuCheckout.follow(entry,(result,message)=>{
             if(id!==runId)return;
-            if(timing && result.receivedAt){
+            if(result.receivedAt){
               timing.checkoutClick=result.receivedAt;
               if(result.observedAt && !timing.receipt)timing.receipt=result.observedAt;
-              timingOutput.dataset.events=JSON.stringify(timing);
-              const elapsed=event=>(timing[event]-timing.command).toFixed(1)+" 毫秒";
-              timingOutput.textContent="从指令起，入口点击 "+elapsed("dispatch")+"，结算点击 "+elapsed("checkoutClick")+
-                (timing.receipt?"，订单回执 "+elapsed("receipt"):"")+"。";
+              showTiming();
             }
             showOrder(result,message);
           },finish);
@@ -194,6 +205,6 @@
       });
     }catch{if(id===runId){stop=null;pending=false;say("监听启动失败，请重新展开商品列表后再试。");draw();}}
   }
-  say("先展开「全部商品」，点选目标后开始守候。");
+  say("请先展开直播间的「全部商品」。");
   draw();document.documentElement.append(host);
 })();

@@ -213,7 +213,7 @@
       const button=buttons[0], value=skin(button,row);
       const explicitAvailable=/可抢购|有货|立即开抢|现可抢购/.test(text.replace(button.innerText,""));
       // 仅一行时可用实测过的抖音购物袋按钮样式，须先见过同一目标的另一种售罄样式。
-      const standardButton=button.matches('button[data-e2e="shop-buyBtn"]') && (soldSkins.size>0||scheduledButtonExpected||config.twoWaves||config.stockTest) &&
+      const standardButton=button.matches('button[data-e2e="shop-buyBtn"]') && (soldSkins.size>0||scheduledButtonExpected||config.appearance||config.twoWaves||config.stockTest) &&
         value===[keyOf(button.textContent),"rgb(254, 44, 85)","none","rgb(255, 255, 255)","1.000"].join("|");
       const looksAvailable=(config.twoWaves&&firstSaleSkin===value)||((activeSkins.has(value)||standardButton)&&!soldSkins.has(value));
       if((config.twoWaves||!previouslyDisabled) && !explicitAvailable && !looksAvailable){
@@ -289,6 +289,12 @@
         for(const [doc,obs] of docsSeen)if(!currentDocs.has(doc)){obs.disconnect();docsSeen.delete(doc);}
         for(const doc of docs){
           bindDoc(doc);
+          // Some shelves have a title but no thumbnail before the target appears.
+          if(config.appearance){
+            for(const shelf of doc.querySelectorAll('[data-e2e="live-promotion-list"]')){
+              if(displayed(shelf))desired.add(shelf);
+            }
+          }
           for(const img of doc.querySelectorAll('img[alt]')){
             if(!displayed(img))continue;
             const r=img.closest(rowQuery);
@@ -332,11 +338,11 @@
     const seen=new Map(), offeredSkins=new Set(), docs=new Map(), arrivals=new Map();
     const beforeReopen=new Map();
     let lastScan=0,reopenUntil=0;
-    let previousNames=new Set();
+    const knownNames=new Set();
     const explicitOpen=/可抢购|有货|立即开抢|现可抢购/;
     const toy=/捏捏|捏乐|手作球|手作气球袋|DIY\s*手作袋|脆皮.{0,8}手工玩具/i;
-    const extra=/补差|补款|尾款|订金|定金|运费|邮费|赠品|勿拍|专拍|禁单拍|禁单独拍|随单|团单专属|教程|会员|随机抽奖|球皮|空袋|替换袋|包装袋|收纳袋|帆布袋|手提袋|购物袋|材料包|工具包/;
-    let list=null,listObserver=null,initial=true,firstSale=null,running=true,last="",timer,lastLength=0,completeShelf=false;
+    const extra=/补差|补款|补米|尾款|订金|定金|运费|邮费|赠品|勿拍|专拍|禁单拍|禁单独拍|单拍不发|随单|团单专属|教程|会员|抽奖|球皮|空袋|替换袋|包装袋|收纳袋|帆布袋|手提袋|购物袋|材料包|工具包|配件|排队|排单|上麦|连麦|麦序|抢麦|入群|灯牌|下单须知/;
+    let list=null,listObserver=null,initial=true,firstSale=null,running=true,last="",timer,completeShelf=false;
     const listeners=new AbortController();
     function say(value){if(value!==last){last=value;notify(value);}}
     function rendered(el){
@@ -354,7 +360,12 @@
     function readRow(row){
       if(!rendered(row)||!safePanel(row))return null;
       const title=titleOf(row),price=rowPrice(row,rendered),buttons=productButtons(row,rendered);
-      if(!title||price===null)return null;
+      if(!title)return null;
+      if(price===null){
+        const field=row.querySelector('[data-e2e="price-Area"]');
+        const waitingForPrice=!/[0-9起]/.test(field?.innerText??row.innerText.replace(title,""));
+        return {title,key:keyOf(title),price,state:"unknown",waitingForPrice};
+      }
       const text=row.innerText.replace(title,""),button=buttons.length===1?buttons[0]:null;
       const state=soldOut.test(text)?"sold":soldWords.test(text)?"off":upcoming.test(text)?"upcoming":button&&!disabled(button,row)?"button":"unknown";
       const value=button?skin(button,row):"";
@@ -373,9 +384,13 @@
         say("请露出已开售商品的按钮，助手正在重新核对。");return false;
       }
       const label=same.title+" ¥"+(same.price/100).toFixed(2);
+      config.onDetected?.();
       if(config.dry)stop("目标已可买 · "+label+"，本轮提醒结束。");
       else{
-        const cancelCheckout=stop("已发出 1 次商品入口点击 · "+label+"。其他商品已停止守候。",{title:same.title,doc:same.button.ownerDocument});
+        const entry={title:same.title,doc:same.button.ownerDocument};
+        if(!picks.has(same.key))entry.cap=config.cap;
+        const cancelCheckout=stop("已发出 1 次商品入口点击 · "+label+"。其他商品已停止守候。",entry);
+        config.onDispatch?.();
         try{same.button.click();}catch{cancelCheckout?.();say("已尝试打开 "+label+"，请核对页面。");}
       }
       config.onWave?.("next",at,same.title);
@@ -386,21 +401,37 @@
       if(roomId()!==room||document.hidden)return stop("已离开当前直播间，本轮已停。");
       const at=Date.now(),readyBefore=!config.twoWaves||!!firstSale;
       const items=[...list.querySelectorAll(rowQuery)].map(readRow).filter(Boolean),counts=new Map();
-      if(!items.length)return;
       lastScan=at;
       if(at>reopenUntil)beforeReopen.clear();
-      const addedToFullShelf=completeShelf&&items.length>lastLength;
+      const shelfText=config.newGoods?(list.parentElement?.parentElement?.innerText||list.innerText):"";
+      const full=/已逛完所有直播间宝贝|已展示全部商品|没有更多商品/.test(shelfText);
+      if(!items.length&&!full){
+        completeShelf=false;
+        if(config.newGoods)say("请等「全部商品」加载完毕。");
+        return;
+      }
+      // A swap may leave the shelf at exactly the same length. Do not mistake
+      // pagination or a known card reappearing after a redraw for a new arrival.
+      const detectArrival=config.newGoods&&!initial&&completeShelf&&full;
       for(const i of items){
         counts.set(i.key,(counts.get(i.key)||0)+1);
         if(i.state==="button"&&i.bright&&(i.standard||i.explicit))offeredSkins.add(i.value);
       }
       const present=new Set(),openings=[];
       for(const i of items){
+        const fresh=detectArrival&&!knownNames.has(i.key);
+        // A new title may render a frame before its price. Old incomplete cards
+        // and ambiguous prices such as “¥10起” still belong to the baseline.
+        if(!fresh||!i.waitingForPrice||counts.get(i.key)>1)knownNames.add(i.key);
+        if(i.price===null)continue;
         const specified=picks.has(i.key);
         if(!specified&&!(config.newGoods&&i.price<=config.cap&&toy.test(i.title)&&!extra.test(i.title)))continue;
-        if(!specified&&arrivals.get(i.key)!==i.price){
+        // In new-only mode, current stock can establish the first sellout,
+        // but is never itself a target on the next wave.
+        const observeFirst=config.twoWaves&&!readyBefore&&!picks.size&&!fresh;
+        if(!specified&&!observeFirst&&arrivals.get(i.key)!==i.price){
           arrivals.delete(i.key);
-          if(initial||!addedToFullShelf||previousNames.has(i.key))continue;
+          if(!fresh||counts.get(i.key)!==1)continue;
           arrivals.set(i.key,i.price);
         }
         if(counts.get(i.key)!==1||(specified&&picks.get(i.key)!==i.price)){seen.delete(i.key);beforeReopen.delete(i.key);continue;}
@@ -412,7 +443,7 @@
         const old=previous?.price===i.price?previous:null;
         const firstSeenNow=!previous&&!initial;
         const newEntry=!!old?.newEntry||(readyBefore&&firstSeenNow&&
-          (specified?config.appearance:config.newGoods&&addedToFullShelf));
+          (specified?config.appearance:fresh));
         if(state==="unknown"){
           if(!old)seen.set(i.key,{state,price:i.price,at,newEntry});
           continue;
@@ -432,14 +463,16 @@
       }
       for(const key of seen.keys())if(!present.has(key))seen.delete(key);
       for(const key of arrivals.keys())if(!counts.has(key))arrivals.delete(key);
-      previousNames=new Set(counts.keys());
-      lastLength=items.length;
-      completeShelf=/已逛完所有直播间宝贝|已展示全部商品|没有更多商品/.test(list.parentElement?.parentElement?.innerText||"");
+      completeShelf=full;
       initial=false;
       if(openings.length){
         for(const item of openings){
           if(!running||open(item,at))break;
         }
+        return;
+      }
+      if(config.newGoods&&!full){
+        say("新款检测需要完整货架，请将「全部商品」滚到最底部。");
         return;
       }
       say(config.twoWaves&&!firstSale?"多款同时守候，先等其中一款从可买变成已抢光。":
@@ -470,7 +503,7 @@
           }
         }
         if(next&&!next.matches('[data-e2e="live-promotion-list"]'))beforeReopen.clear();
-        listObserver?.disconnect();seen.clear();offeredSkins.clear();arrivals.clear();previousNames.clear();initial=true;lastLength=0;completeShelf=false;
+        listObserver?.disconnect();seen.clear();offeredSkins.clear();arrivals.clear();initial=true;completeShelf=false;
         if(firstSale)config.onWave?.("reset");
         firstSale=null;list=next||null;
         if(list){listObserver=new MutationObserver(scan);listObserver.observe(list,{subtree:true,childList:true,characterData:true,attributes:true});}
